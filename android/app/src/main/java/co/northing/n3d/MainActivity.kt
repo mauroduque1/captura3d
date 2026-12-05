@@ -16,6 +16,11 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.HorizontalScrollView
+import android.content.ContentValues
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -41,6 +46,12 @@ class MainActivity : Activity(), GLSurfaceView.Renderer {
     private lateinit var radar: Cobertura
     private lateinit var flash: View
     private lateinit var captura: Captura
+    private lateinit var medicion: Medicion
+    private lateinit var plano: Plano
+    private lateinit var mira: TextView
+    private lateinit var proUi: View
+    private lateinit var bPro: Button
+    @Volatile private var modoPro = false
 
     private var session: Session? = null
     private var instalacionPedida = false
@@ -57,6 +68,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer {
         super.onCreate(b)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         captura = Captura(File(filesDir, "captura").apply { mkdirs() }) { a -> runOnUiThread { mostrar(a) } }
+        medicion = Medicion { e -> runOnUiThread { mostrarMedicion(e) } }
         construirPantalla()
     }
 
@@ -135,13 +147,39 @@ class MainActivity : Activity(), GLSurfaceView.Renderer {
         abajo.addView(View(this), esp()); abajo.addView(bEnviar)
         raiz.addView(abajo, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
 
+        val izq = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val bNuevo = boton("Nuevo").apply { textSize = 13f; setOnClickListener { nuevo() } }
-        raiz.addView(bNuevo, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { topMargin = dp(118); leftMargin = dp(16) })
+        bPro = boton("PRO · Plano").apply { textSize = 13f; setOnClickListener { alternarPro() } }
+        izq.addView(bNuevo); izq.addView(View(this), LinearLayout.LayoutParams(dp(8), 1)); izq.addView(bPro)
+        raiz.addView(izq, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { topMargin = dp(118); leftMargin = dp(16) })
+
+        // ---- Modo PRO: mira, plano en vivo y botones de medición ----
+        mira = TextView(this).apply {
+            text = "+"; textSize = 40f; setTextColor(0xFFE0A030.toInt()); gravity = Gravity.CENTER
+            setShadowLayer(6f, 0f, 0f, Color.BLACK); visibility = View.GONE
+        }
+        raiz.addView(mira, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        plano = Plano(this).apply { visibility = View.GONE }
+        raiz.addView(plano, FrameLayout.LayoutParams(-1, dp(200), Gravity.TOP).apply { topMargin = dp(170); leftMargin = dp(16); rightMargin = dp(16) })
+        val filaPro = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(16), 0, dp(16), 0) }
+        fun bp(t: String, c: Int = 0x99000000.toInt(), f: () -> Unit) = boton(t, c).apply { textSize = 14f; setOnClickListener { f() } }
+            .also { filaPro.addView(it); filaPro.addView(View(this), LinearLayout.LayoutParams(dp(8), 1)) }
+        bp("＋ Punto", Captura.VERDE) { medicion.pedirPunto = true }
+        bp("Cerrar") { medicion.pedirCerrar = true }
+        bp("Nuevo trazo") { medicion.pedirNuevo = true }
+        bp("Deshacer") { medicion.pedirDeshacer = true }
+        bp("Exportar DXF", 0xFFE0A030.toInt()) { exportarDxf() }
+        bp("Borrar") {
+            AlertDialog.Builder(this).setMessage("¿Borrar todas las medidas?")
+                .setPositiveButton("Borrar") { _, _ -> medicion.pedirBorrar = true }.setNegativeButton("Cancelar", null).show()
+        }
+        proUi = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(filaPro); visibility = View.GONE }
+        raiz.addView(proUi, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = dp(175) })
         setContentView(raiz)
     }
 
     private fun mostrar(a: Captura.Aviso) {
-        aviso.text = a.texto
+        if (!modoPro) aviso.text = a.texto
         (aviso.background as GradientDrawable).setColor(a.color)
         estado.text = "Fotos: ${a.fotos} · Cobertura: ${captura.porcentajeCobertura()}%"
         radar.actualizar(a.cobertura, a.ruta, a.actual)
@@ -152,6 +190,53 @@ class MainActivity : Activity(), GLSurfaceView.Renderer {
         }
         semaforo.text = txt; (semaforo.background as GradientDrawable).setColor(col)
         if (a.flash) { flash.alpha = 0.5f; flash.animate().alpha(0f).setDuration(180).start() }
+    }
+
+    private fun mostrarMedicion(e: Medicion.Estado) {
+        if (!modoPro) return
+        plano.actualizar(e)
+        aviso.text = when {
+            e.apuntado == null -> "Apunta al pie de la pared (mueve un poco el celular)"
+            e.distVivo != null -> "%.2f m · %d puntos".format(e.distVivo, e.puntos)
+            else -> "Listo para medir · %d puntos".format(e.puntos)
+        }
+        mira.setTextColor(if (e.apuntado == null) Captura.ROJO else 0xFFE0A030.toInt())
+    }
+
+    private fun alternarPro() {
+        modoPro = !modoPro
+        val v = if (modoPro) View.VISIBLE else View.GONE
+        mira.visibility = v; plano.visibility = v; proUi.visibility = v
+        radar.visibility = if (modoPro) View.GONE else View.VISIBLE
+        bPro.text = if (modoPro) "Salir de PRO" else "PRO · Plano"
+        bPro.background = pastilla(if (modoPro) 0xFFE0A030.toInt() else 0x99000000.toInt())
+        if (modoPro) toast("Modo PRO: apunta la mira al pie de cada pared o esquina y toca ＋ Punto. Las fotos del tour se siguen tomando.")
+    }
+
+    private fun exportarDxf() {
+        medicion.pedirDxf = { dxf ->
+            runOnUiThread {
+                val titulo = nombre.text.toString().trim().ifEmpty { "Plano" }.replace(Regex("[^\\w-]+"), "_")
+                val archivo = "Northing3D_${titulo}_${System.currentTimeMillis() / 1000}.dxf"
+                try {
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        val cv = ContentValues().apply {
+                            put(MediaStore.MediaColumns.DISPLAY_NAME, archivo)
+                            put(MediaStore.MediaColumns.MIME_TYPE, "application/dxf")
+                            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Northing3D")
+                        }
+                        val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: throw Exception("sin acceso a Descargas")
+                        contentResolver.openOutputStream(uri)?.use { it.write(dxf.toByteArray()) }
+                        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                            type = "application/dxf"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }, "Plano guardado en Descargas/Northing3D · Compartir"))
+                    } else {
+                        File(getExternalFilesDir(null), archivo).writeText(dxf)
+                        toast("Plano guardado: $archivo")
+                    }
+                } catch (e: Exception) { toast("No se pudo guardar el DXF: ${e.message}") }
+            }
+        }
     }
 
     private fun alternarAuto() {
@@ -246,7 +331,8 @@ class MainActivity : Activity(), GLSurfaceView.Renderer {
                 s.configure(Config(s).apply {
                     focusMode = Config.FocusMode.AUTO
                     updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
-                    planeFindingMode = Config.PlaneFindingMode.DISABLED
+                    planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
+                    if (s.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) depthMode = Config.DepthMode.AUTOMATIC
                     lightEstimationMode = Config.LightEstimationMode.DISABLED
                 })
                 session = s
@@ -299,5 +385,6 @@ class MainActivity : Activity(), GLSurfaceView.Renderer {
         val frame = try { s.update() } catch (e: Exception) { return }
         fondo.dibujar(frame)
         captura.procesar(frame)
+        if (modoPro) medicion.procesar(frame, anchoV / 2f, altoV / 2f)
     }
 }
