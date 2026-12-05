@@ -34,6 +34,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer {
     private lateinit var gl: GLSurfaceView
     private lateinit var aviso: TextView
     private lateinit var estado: TextView
+    private lateinit var semaforo: TextView
     private lateinit var nombre: EditText
     private lateinit var bAuto: Button
     private lateinit var bEnviar: Button
@@ -91,11 +92,17 @@ class MainActivity : Activity(), GLSurfaceView.Renderer {
             setText(prefs.getString("ultimo_nombre", ""))
         }
         arriba.addView(nombre)
+        val fila = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(10), 0, 0) }
+        semaforo = TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 13f; text = "● Calidad"
+            background = pastilla(0x99000000.toInt()); setPadding(dp(10), dp(4), dp(10), dp(4))
+        }
         estado = TextView(this).apply {
             setTextColor(Color.WHITE); textSize = 14f; setShadowLayer(4f, 0f, 1f, Color.BLACK)
-            setPadding(dp(4), dp(10), 0, 0); text = "Fotos: 0 · Cobertura: 0%"
+            setPadding(dp(10), 0, 0, 0); text = "Fotos: 0 · Cobertura: 0%"
         }
-        arriba.addView(estado)
+        fila.addView(semaforo); fila.addView(estado)
+        arriba.addView(fila)
         raiz.addView(arriba, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
         radar = Cobertura(this)
@@ -137,7 +144,13 @@ class MainActivity : Activity(), GLSurfaceView.Renderer {
         aviso.text = a.texto
         (aviso.background as GradientDrawable).setColor(a.color)
         estado.text = "Fotos: ${a.fotos} · Cobertura: ${captura.porcentajeCobertura()}%"
-        radar.actualizar(a.cobertura)
+        radar.actualizar(a.cobertura, a.ruta, a.actual)
+        val (txt, col) = when (a.calidad) {
+            2 -> "● Calidad: mala" to Captura.ROJO
+            1 -> "● Calidad: regular" to 0xFFE0A030.toInt()
+            else -> "● Calidad: buena" to Captura.VERDE
+        }
+        semaforo.text = txt; (semaforo.background as GradientDrawable).setColor(col)
         if (a.flash) { flash.alpha = 0.5f; flash.animate().alpha(0f).setDuration(180).start() }
     }
 

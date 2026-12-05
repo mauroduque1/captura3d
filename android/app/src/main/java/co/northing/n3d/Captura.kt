@@ -26,7 +26,12 @@ import kotlin.math.sqrt
 class Captura(val dir: File, private val avisar: (Aviso) -> Unit) {
 
     data class Toma(val nombre: String, val matriz: FloatArray)
-    data class Aviso(val texto: String, val color: Int, val fotos: Int, val cobertura: IntArray, val flash: Boolean = false)
+    data class Aviso(
+        val texto: String, val color: Int, val fotos: Int, val cobertura: IntArray, val flash: Boolean = false,
+        val calidad: Int = 0,          // 0 buena (verde), 1 regular (amarillo), 2 mala (rojo)
+        val ruta: FloatArray = FloatArray(0),   // por foto: x, z, dirX, dirZ (vista en planta)
+        val actual: FloatArray? = null          // posición actual: x, z, dirX, dirZ
+    )
 
     val tomas = mutableListOf<Toma>()
     val cobertura = IntArray(SECTORES * 3)
@@ -43,10 +48,25 @@ class Captura(val dir: File, private val avisar: (Aviso) -> Unit) {
     private var previa: Pose? = null
     private var previaT = 0L
     private var ultimoAviso = 0L
+    private val ruta = ArrayList<Float>()
+    private var actual: FloatArray? = null
+    private var rojoHasta = 0L
+    private var amarilloHasta = 0L
+
+    /** Semáforo: lo malo reciente pesa unos segundos para que el usuario alcance a corregir. */
+    private fun calidad(): Int {
+        val t = System.currentTimeMillis()
+        return when { t < rojoHasta -> 2; t < amarilloHasta -> 1; else -> 0 }
+    }
+    private fun marcar(nivel: Int, ms: Long) {
+        val t = System.currentTimeMillis()
+        if (nivel == 2) rojoHasta = maxOf(rojoHasta, t + ms) else amarilloHasta = maxOf(amarilloHasta, t + ms)
+    }
 
     fun reiniciar() {
         synchronized(tomas) { tomas.clear() }
         cobertura.fill(0); nitideces.clear(); ultima = null; intrinsecos = null
+        synchronized(ruta) { ruta.clear() }; actual = null
         dir.listFiles()?.forEach { it.delete() }
     }
 
@@ -54,7 +74,7 @@ class Captura(val dir: File, private val avisar: (Aviso) -> Unit) {
         if (bloqueada) return
         val cam = frame.camera
         if (cam.trackingState != TrackingState.TRACKING) {
-            previa = null
+            previa = null; marcar(2, 2500)
             aviso(motivo(cam.trackingFailureReason), ROJO); return
         }
         val pose = cam.pose
@@ -65,6 +85,8 @@ class Captura(val dir: File, private val avisar: (Aviso) -> Unit) {
             if (dt > 0f) { vel = distancia(p, pose) / dt; velAng = angulo(p, pose) / dt }
         }
         previa = pose; previaT = t
+        val z = pose.zAxis
+        actual = floatArrayOf(pose.tx(), pose.tz(), -z[0], -z[2])
 
         val u = ultima
         val d = if (u == null) 99f else distancia(u, pose)
@@ -73,7 +95,7 @@ class Captura(val dir: File, private val avisar: (Aviso) -> Unit) {
         pedirFoto = false
         when {
             tomas.size >= MAX_FOTOS -> aviso("Máximo de fotos: toca Enviar", VERDE)
-            vel > 0.6f || velAng > 70f -> aviso("Más despacio", ROJO)
+            vel > 0.6f || velAng > 70f -> { marcar(1, 1500); aviso("Más despacio", ROJO) }
             manual -> tomar(frame, pose)
             d < MIN_PASO && a < MIN_GIRO -> aviso("Da un paso lateral (20–30 cm)", GRIS)
             auto && pendientes.get() < 3 -> tomar(frame, pose)
@@ -86,7 +108,7 @@ class Captura(val dir: File, private val avisar: (Aviso) -> Unit) {
         try {
             val n = nitidez(img)
             if (nitideces.size >= 5 && n < 0.55 * nitideces.sorted()[nitideces.size / 2]) {
-                aviso("Imagen movida: quédate quieto un instante", ROJO); return
+                marcar(1, 1500); aviso("Imagen movida: quédate quieto un instante", ROJO); return
             }
             nitideces.addLast(n); if (nitideces.size > 25) nitideces.removeFirst()
             if (intrinsecos == null) {
@@ -101,6 +123,8 @@ class Captura(val dir: File, private val avisar: (Aviso) -> Unit) {
             synchronized(tomas) { tomas.add(Toma(nombre, m)) }
             ultima = pose
             marcarCobertura(pose)
+            val zz = pose.zAxis
+            synchronized(ruta) { ruta.add(pose.tx()); ruta.add(pose.tz()); ruta.add(-zz[0]); ruta.add(-zz[2]) }
             pendientes.incrementAndGet()
             io.execute {
                 try {
@@ -153,7 +177,8 @@ class Captura(val dir: File, private val avisar: (Aviso) -> Unit) {
         val ahora = System.currentTimeMillis()
         if (!forzar && ahora - ultimoAviso < 120) return
         ultimoAviso = ahora
-        avisar(Aviso(texto, color, tomas.size, cobertura.copyOf(), flash))
+        val r = synchronized(ruta) { ruta.toFloatArray() }
+        avisar(Aviso(texto, color, tomas.size, cobertura.copyOf(), flash, calidad(), r, actual?.copyOf()))
     }
 
     companion object {
